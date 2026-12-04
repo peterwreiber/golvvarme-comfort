@@ -10,7 +10,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app  # noqa: E402
 import prices  # noqa: E402
-from planner import PlanError, build_plan, comfort_windows, effective, learn_rates, next_change, validate  # noqa: E402
+from planner import (PlanError, apply_settings, build_plan, comfort_windows, effective, learn_rates, new_zone_id, next_change,  # noqa: E402
+                     validate, validate_settings, zone_config)
 
 TZ = ZoneInfo("Europe/Stockholm")
 ENTITIES = {"climate_entity": "climate.golvvarme", "price_entity": "sensor.elpris",
@@ -806,3 +807,76 @@ class PricesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ZoneSettingsTest(unittest.TestCase):
+    OLD = {"enabled": True, "climate_entity": "climate.id479249", "price_entity": "sensor.elpris", "comfort_temp": 21.0,
+           "economy_temp": 17.0, "setback_temp": 15.0, "comfort_reduction": 2.0, "max_preheat_hours": 2.0, "learn_rates": True,
+           "expensive_mode": "absolute", "expensive_price": 2.5, "presence_entity": "binary_sensor.anyone_home",
+           "presence_near_km": 25.0, "comfort_periods": [{"start": "06:00", "end": "07:30", "days": [0, 1, 2, 3, 4], "temp": 20.0}],
+           "vacation": {"enabled": False, "start": "", "end": "", "temp": 14.0}}
+
+    def shared(self):
+        from planner import SHARED_KEYS
+        return {k: v for k, v in self.OLD.items() if k in SHARED_KEYS}
+
+    def test_flat_settings_migrate_to_main_zone(self):
+        settings = validate_settings(self.OLD)
+        self.assertEqual([z["id"] for z in settings["zones"]], ["main"])
+        zone = settings["zones"][0]
+        self.assertEqual((zone["name"], zone["enabled"], zone["climate_entity"], zone["comfort_reduction"]),
+                         ("Golvvärme", True, "climate.id479249", 2.0))
+        self.assertNotIn("price_entity", zone)
+        self.assertEqual((settings["expensive_price"], settings["presence_near_km"], settings["vacation"]["temp"]), (2.5, 25.0, 14.0))
+        self.assertNotIn("comfort_temp", settings)
+        self.assertEqual(zone_config(settings, "main"), validate(self.OLD), "The main zone plans exactly as 0.6.2 did")
+
+    def test_zone_config_merges_shared(self):
+        settings = validate_settings({**self.shared(), "zones": [{"id": "main", "name": "Toa nere", "climate_entity": "climate.a"},
+                                                            {"id": "toa_uppe", "name": "Toa uppe", "climate_entity": "climate.b",
+                                                             "comfort_temp": 24.0}]})
+        upstairs = zone_config(settings, "toa_uppe")
+        self.assertEqual((upstairs["climate_entity"], upstairs["comfort_temp"], upstairs["price_entity"], upstairs["enabled"]),
+                         ("climate.b", 24.0, "sensor.elpris", False))
+        with self.assertRaises(KeyError):
+            zone_config(settings, "nope")
+
+    def test_duplicate_climate_rejected(self):
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": [{"id": "a", "name": "A", "climate_entity": "climate.x"},
+                                         {"id": "b", "name": "B", "climate_entity": "climate.x"}]})
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": [{"id": "a", "name": "A"}, {"id": "a", "name": "B"}]})
+        with self.assertRaisesRegex(PlanError, "Toa uppe"):
+            validate_settings({"zones": [{"id": "a", "name": "Toa uppe", "comfort_temp": 99}]})
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": [{"id": "a", "name": ""}]})
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": [{"id": "a", "name": "A", "price_entity": "sensor.x"}]})
+
+    def test_max_four_zones(self):
+        zones = [{"id": f"z{i}", "name": f"Z{i}"} for i in range(5)]
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": zones})
+        with self.assertRaises(PlanError):
+            validate_settings({"zones": []})
+        self.assertEqual(len(validate_settings({"zones": zones[:4]})["zones"]), 4)
+
+    def test_new_zone_id(self):
+        self.assertEqual(new_zone_id("Toa uppe", {"main"}), "toa_uppe")
+        self.assertEqual(new_zone_id("Toa uppe", {"main", "toa_uppe"}), "toa_uppe_2")
+        self.assertEqual(new_zone_id("Övervåning", set()), "overvaning")
+        self.assertEqual(new_zone_id("!!", set()), "zon")
+
+    def test_flat_post_targets_zone(self):
+        settings = validate_settings({**self.shared(), "zones": [{"id": "main", "name": "Toa nere"},
+                                                            {"id": "toa_uppe", "name": "Toa uppe"}]})
+        changed = apply_settings(settings, {"comfort_temp": 23.0, "zone": "toa_uppe"})
+        self.assertEqual(zone_config(changed, "toa_uppe")["comfort_temp"], 23.0)
+        self.assertEqual(zone_config(changed, "main")["comfort_temp"], 21.0)
+        first = apply_settings(settings, {"comfort_temp": 19.0, "expensive_price": 3.0})
+        self.assertEqual((zone_config(first, "main")["comfort_temp"], first["expensive_price"]), (19.0, 3.0))
+        added = apply_settings(settings, {"zones": [*settings["zones"], {"name": "Toa uppe"}]})
+        self.assertEqual([z["id"] for z in added["zones"]], ["main", "toa_uppe", "toa_uppe_2"])
+        with self.assertRaises(PlanError):
+            apply_settings(settings, {"comfort_temp": 20.0, "zone": "nope"})

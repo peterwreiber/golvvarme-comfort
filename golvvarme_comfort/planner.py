@@ -527,3 +527,99 @@ def next_change(plan):
             return row
     return None
 
+
+
+# Several thermostats ("zones") share the house settings below; everything else in DEFAULTS is per zone.
+SHARED_KEYS = ("price_entity", "expensive_mode", "expensive_percent", "expensive_price", "expensive_min_price", "cheap_boost_below",
+               "presence_entity", "presence_grace_minutes", "presence_long_away_hours", "presence_near_km", "share_usage", "vacation")
+ZONE_KEYS = tuple(key for key in DEFAULTS if key not in SHARED_KEYS)
+MAX_ZONES = 4
+MAIN_ZONE = "main"
+FIRST_ZONE_NAME = "Golvvärme"
+
+
+def new_zone_id(name, taken):
+    """A stable id from a zone name: lower case a-z, 0-9 and _, unique among taken."""
+    text = str(name).lower().translate(str.maketrans({"å": "a", "ä": "a", "ö": "o", "é": "e", "ü": "u"}))
+    base = "".join(ch if "a" <= ch <= "z" or "0" <= ch <= "9" else "_" for ch in text)
+    base = "_".join(part for part in base.split("_") if part)[:24] or "zon"
+    candidate, n = base, 2
+    while candidate in taken:
+        candidate, n = f"{base}_{n}", n + 1
+    return candidate
+
+
+def validate_settings(raw):
+    """Checked settings {**shared, "zones": [{id, name, **zone keys}]}. Flat 0.6 settings become the single zone "main"."""
+    if not isinstance(raw, dict):
+        raise PlanError("Inställningarna måste vara ett objekt.")
+    if "zones" not in raw:
+        raw = {**{k: v for k, v in raw.items() if k not in ZONE_KEYS},
+               "zones": [{"id": MAIN_ZONE, "name": FIRST_ZONE_NAME, **{k: v for k, v in raw.items() if k in ZONE_KEYS}}]}
+    zones = raw["zones"]
+    if not isinstance(zones, list) or not 1 <= len(zones) <= MAX_ZONES:
+        raise PlanError(f"Det måste finnas mellan 1 och {MAX_ZONES} zoner.")
+    shared_raw = {k: v for k, v in raw.items() if k != "zones"}
+    unknown = set(shared_raw) - set(SHARED_KEYS)
+    if unknown:
+        raise PlanError(f"Okända inställningar: {', '.join(sorted(unknown))}.")
+    flat = validate(shared_raw)
+    shared = {key: flat[key] for key in SHARED_KEYS}
+    clean, ids, climates = [], set(), set()
+    for index, zone in enumerate(zones, 1):
+        if not isinstance(zone, dict):
+            raise PlanError(f"Zon {index} är ogiltig.")
+        name = zone.get("name")
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= 30:
+            raise PlanError(f"Zon {index}: namnet måste vara 1–30 tecken.")
+        zone_id = zone.get("id")
+        if not isinstance(zone_id, str) or not zone_id or zone_id != new_zone_id(zone_id, set()) or zone_id in ids:
+            raise PlanError(f"Zon {name}: ogiltigt eller dubblerat id.")
+        values = {k: v for k, v in zone.items() if k not in ("id", "name")}
+        stray = set(values) - set(ZONE_KEYS)
+        if stray:
+            raise PlanError(f"Zon {name}: okända eller gemensamma inställningar: {', '.join(sorted(stray))}.")
+        try:
+            merged = validate({**shared, **values})
+        except PlanError as exc:
+            raise PlanError(f"Zon {name}: {exc}") from exc
+        climate = merged["climate_entity"]
+        if climate and climate in climates:
+            raise PlanError(f"Zon {name}: termostaten {climate} styrs redan av en annan zon.")
+        ids.add(zone_id)
+        climates.add(climate)
+        clean.append({"id": zone_id, "name": name.strip(), **{key: merged[key] for key in ZONE_KEYS}})
+    return {**shared, "zones": clean}
+
+
+def zone_config(settings, zone_id):
+    """The flat (validate-format) settings one zone plans with."""
+    zone = next((z for z in settings["zones"] if z["id"] == zone_id), None)
+    if zone is None:
+        raise KeyError(zone_id)
+    return {**{key: settings[key] for key in SHARED_KEYS}, **{key: zone[key] for key in ZONE_KEYS}}
+
+
+def apply_settings(settings, raw):
+    """New checked settings: shared keys merged, "zones" replaces the list, flat zone keys go to raw["zone"] (default: first)."""
+    if not isinstance(raw, dict):
+        raise PlanError("Inställningarna måste vara ett objekt.")
+    raw = dict(raw)
+    target = raw.pop("zone", None)
+    zones = [dict(z) for z in raw.pop("zones", settings["zones"])] if isinstance(raw.get("zones", []), list) else raw.pop("zones")
+    if not isinstance(zones, list):
+        raise PlanError("Zonerna måste vara en lista.")
+    taken = {z.get("id") for z in zones if isinstance(z, dict) and z.get("id")}
+    for zone in zones:
+        if isinstance(zone, dict) and not zone.get("id"):
+            zone["id"] = new_zone_id(zone.get("name", ""), taken)
+            taken.add(zone["id"])
+    flat_zone = {k: v for k, v in raw.items() if k in ZONE_KEYS}
+    if flat_zone:
+        target = target or (zones[0].get("id") if zones and isinstance(zones[0], dict) else None)
+        index = next((i for i, z in enumerate(zones) if isinstance(z, dict) and z.get("id") == target), None)
+        if index is None:
+            raise PlanError("Zonen finns inte.")
+        zones[index] = {**zones[index], **flat_zone}
+    shared = {**{key: settings[key] for key in SHARED_KEYS}, **{k: v for k, v in raw.items() if k not in ZONE_KEYS}}
+    return validate_settings({**shared, "zones": zones})
