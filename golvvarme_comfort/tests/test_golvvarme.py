@@ -872,7 +872,9 @@ class ZoneSettingsTest(unittest.TestCase):
     def test_flat_post_targets_zone(self):
         settings = validate_settings({**self.shared(), "zones": [{"id": "main", "name": "Toa nere"},
                                                             {"id": "toa_uppe", "name": "Toa uppe"}]})
-        changed = apply_settings(settings, {"comfort_temp": 23.0, "zone": "toa_uppe"})
+        changed = apply_settings(settings, {"comfort_temp": 23.0, "zone": "toa_uppe", "name": "Övervåning"})
+        self.assertEqual(changed["zones"][1]["name"], "Övervåning")
+        self.assertEqual(changed["zones"][1]["id"], "toa_uppe", "Renaming keeps the id")
         self.assertEqual(zone_config(changed, "toa_uppe")["comfort_temp"], 23.0)
         self.assertEqual(zone_config(changed, "main")["comfort_temp"], 21.0)
         first = apply_settings(settings, {"comfort_temp": 19.0, "expensive_price": 3.0})

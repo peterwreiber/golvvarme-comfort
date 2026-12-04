@@ -4,6 +4,7 @@ Home Assistant-tillägg som styr elektrisk golvvärme efter elpriset. Du anger n
 
 ## Funktioner
 
+- **Flera zoner:** styr upp till fyra golv (t.ex. toan nere och toan uppe) från samma tillägg. Varje zon har egen termostat, egna komforttider, temperaturer, förvärmning och inlärda takter, och byts med flikar överst. Elpris, dyr el-gränser, närvaro och semester är gemensamma. Lägg till en zon under Inställningar; den startar i läget "bara plan".
 - **Komforttider** per veckodag (24-timmarsklocka), var och en med egen temperatur eller komforttemperaturen. Övrig tid hålls en ekonomitemperatur. Överlappar två tider gäller den varmaste.
 - **Förvärmning** inför varje komforttid, med start när det blir billigast. Bygger på golvets uppvärmnings- och avsvalningstakt.
 - **Dyr el:** sänkt temperatur utanför komforttid och valfri liten sänkning under komforttid. Dyrt räknas antingen relativt (dygnets dyraste del) eller över ett fast pris. Dyra eller billiga perioder kortare än en timme räknas inte, eftersom golvet håller värmen längre än så och varje ändring kostar anrop till termostaten.
@@ -16,7 +17,7 @@ Home Assistant-tillägg som styr elektrisk golvvärme efter elpriset. Du anger n
 - **Fungerar med de flesta termostater i HA.** Tillägget anpassar sig efter termostatens lägen (`heat`/`auto`), temperatursteg och gränser.
 - **Säker reserv:** stängs styrningen av, stoppas tillägget eller saknas elpriset, går termostaten tillbaka till sitt eget program. Saknar den eget program ställs en reservtemperatur in.
 - Webbgränssnitt i sidomenyn med plan, graf, historik och uppskattad kostnad. Ljust och mörkt tema.
-- Sensorerna `sensor.golvvarme_comfort_mal` och `sensor.golvvarme_comfort_status` för egna kort och automationer.
+- Sensorerna `sensor.golvvarme_comfort_mal` och `sensor.golvvarme_comfort_status` (första zonen) för egna kort och automationer. Övriga zoner får `sensor.golvvarme_comfort_<zon>_mal` och `_status`, t.ex. `sensor.golvvarme_comfort_toa_uppe_mal`.
 
 ## Installation
 

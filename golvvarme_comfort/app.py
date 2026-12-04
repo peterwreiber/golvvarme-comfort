@@ -469,8 +469,8 @@ class Controller:
         config, runtime = zone_config(self.settings, zone_id), self.runtime(zone_id)
         base = {"enabled": config["enabled"], "now": now, "version": VERSION}
         if not config["climate_entity"] or not config["price_entity"]:
-            self.set_status(zone_id, {**base, "setup": True,
-                                      "message": "Välj termostat och elprisgivare under Avancerat i inställningarna"})
+            missing = "Välj termostat under Avancerat för zonen" if not config["climate_entity"] else "Välj elprisgivare under Elpris"
+            self.set_status(zone_id, {**base, "setup": True, "message": f"{missing} i inställningarna"})
             return
         try:
             climate = self.ha.state(config["climate_entity"])

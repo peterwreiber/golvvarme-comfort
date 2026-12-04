@@ -614,12 +614,12 @@ def apply_settings(settings, raw):
         if isinstance(zone, dict) and not zone.get("id"):
             zone["id"] = new_zone_id(zone.get("name", ""), taken)
             taken.add(zone["id"])
-    flat_zone = {k: v for k, v in raw.items() if k in ZONE_KEYS}
+    flat_zone = {k: v for k, v in raw.items() if k in ZONE_KEYS or k == "name"}
     if flat_zone:
         target = target or (zones[0].get("id") if zones and isinstance(zones[0], dict) else None)
         index = next((i for i, z in enumerate(zones) if isinstance(z, dict) and z.get("id") == target), None)
         if index is None:
             raise PlanError("Zonen finns inte.")
         zones[index] = {**zones[index], **flat_zone}
-    shared = {**{key: settings[key] for key in SHARED_KEYS}, **{k: v for k, v in raw.items() if k not in ZONE_KEYS}}
+    shared = {**{key: settings[key] for key in SHARED_KEYS}, **{k: v for k, v in raw.items() if k not in flat_zone}}
     return validate_settings({**shared, "zones": zones})

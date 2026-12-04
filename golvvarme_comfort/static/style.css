@@ -65,3 +65,13 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:16px 0}
 .vacation-fields.off{opacity:.55}
 .community-badge{color:var(--muted);font-weight:600;cursor:help}
 .toggle small.full{flex-basis:100%}
+.zone-tabs{display:flex;gap:8px;overflow-x:auto;max-width:1100px;margin:0 auto;padding:0 24px 4px;scrollbar-width:none}
+.zone-tab{display:flex;flex-direction:column;align-items:flex-start;gap:2px;background:var(--paper);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:9px 16px;flex:0 0 auto;text-align:left}
+.zone-tab small{font-size:12px;font-weight:500;color:var(--muted);font-variant-numeric:tabular-nums}
+.zone-tab.selected{border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green)}.zone-tab.has-error small{color:var(--warm)}
+.zone-tab:hover{filter:none;border-color:var(--green)}
+.zone-head{display:flex;flex-wrap:wrap;gap:8px 18px;align-items:flex-end;margin-bottom:14px}.zone-head label{flex:1 1 220px;margin-top:0}
+.zone-head input[type=text]{display:block;width:100%;margin-top:6px;background:var(--field);border:1px solid var(--fieldline);border-radius:9px;padding:10px 12px;color:var(--ink)}
+.zone-buttons{display:flex;gap:8px;align-items:center}button.link.danger{color:var(--warm)}
+.shared-heading{margin-top:34px;padding-top:22px;border-top:1px solid var(--line)}
+@media(max-width:800px){.zone-tabs{padding:0 16px 4px}}

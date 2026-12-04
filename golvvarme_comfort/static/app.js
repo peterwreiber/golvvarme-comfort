@@ -5,8 +5,14 @@ const NUMBERS = ["comfort_temp", "economy_temp", "setback_temp", "comfort_reduct
   "expensive_price", "cheap_boost_below", "heatup_rate", "cooldown_rate", "max_preheat_hours", "holding_share", "power_kw", "fallback_temp",
   "presence_grace_minutes", "presence_long_away_hours", "presence_near_km"];
 const SELECTS = ["expensive_mode", "climate_entity", "price_entity", "conflict_automation", "presence_entity"];
-let settings = null;
+let settings = null;   // the selected zone merged with the shared settings (flat, as one thermostat sees it)
+let all = null;        // everything: shared keys + zones
+let entities = {};
 let dirty = false;
+let zone = null;
+const ZONE_KEY = "golvvarme-zone";
+try { zone = localStorage.getItem(ZONE_KEY); } catch (e) { /* storage blocked */ }
+const zq = () => (zone ? `?zone=${encodeURIComponent(zone)}` : "");
 
 async function api(path, body) {
   const options = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
@@ -37,6 +43,10 @@ function notice(text, error = false) {
 function renderStatus(s) {
   const th = s.thermostat || {};
   const away = s.vacation && s.vacation.active;
+  renderTabs(s.zones || []);
+  const many = (s.zones || []).length > 1;
+  const current = (s.zones || []).find((z) => z.id === s.zone);
+  $("now-eyebrow").textContent = many && current ? `JUST NU · ${current.name.toUpperCase()}` : "JUST NU";
   $("mode").textContent = away ? "Semester" : s.enabled ? "Styr termostaten" : "Bara plan";
   $("mode").classList.toggle("vacation-on", !!away);
   $("mode").classList.toggle("active", !!s.enabled);
@@ -66,6 +76,48 @@ function renderStatus(s) {
   if (s.conflict) $("conflict-text").textContent = `”${s.conflict.name}” ändrar också termostaten efter elpriset. Stäng av den så att de inte krockar.`;
   if (s.version) $("version").textContent = `Golvvärme Comfort ${s.version}`;
   renderChanges(s.plan);
+}
+
+function renderTabs(zones) {
+  const nav = $("zone-tabs");
+  nav.hidden = zones.length < 2;
+  if (nav.hidden) return;
+  nav.replaceChildren(...zones.map((z) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = `zone-tab${z.id === zone ? " selected" : ""}${z.error ? " has-error" : ""}`;
+    b.setAttribute("aria-pressed", String(z.id === zone));
+    b.innerHTML = "<span></span><small></small>";
+    b.firstChild.textContent = z.name;
+    b.lastChild.textContent = z.error ? "Fel" : !z.enabled ? "Bara plan" : z.target == null ? "–" : temp(z.target);
+    b.onclick = () => selectZone(z.id);
+    return b;
+  }));
+}
+
+function selectZone(id) {
+  if (id === zone) return;
+  if (dirty && !confirm("Du har osparade ändringar i den här zonen. Byta zon ändå?")) return;
+  zone = id;
+  try { localStorage.setItem(ZONE_KEY, id); } catch (e) { /* storage blocked */ }
+  renderSettings(all, entities);
+  refresh();
+}
+
+function zoneIds() { return all ? all.zones.map((z) => z.id) : []; }
+
+async function saveZones(zones, nextZone, message) {
+  try {
+    const before = zoneIds();
+    all = await api("api/settings", { zones });
+    zone = typeof nextZone === "function" ? nextZone(all.zones.map((z) => z.id), before) : nextZone;
+    try { localStorage.setItem(ZONE_KEY, zone); } catch (e) { /* storage blocked */ }
+    renderSettings(all, entities);
+    notice(message);
+    refresh();
+  } catch (e) {
+    notice(e.message, true);
+  }
 }
 
 function renderChanges(plan) {
@@ -268,8 +320,18 @@ function fillSelect(id, items, value, emptyLabel) {
   select.value = value;
 }
 
-function renderSettings(s, entities) {
+function renderSettings(full, found) {
+  all = full;
+  entities = found || {};
+  if (!zoneIds().includes(zone)) zone = zoneIds()[0];
+  const z = all.zones.find((item) => item.id === zone);
+  const { zones, ...shared } = all;
+  const s = { ...shared, ...z };
   settings = s;
+  $("zone-name").value = z.name;
+  $("settings-zone").textContent = all.zones.length > 1 ? `· ${z.name}` : "";
+  $("remove-zone").hidden = all.zones.length < 2;
+  $("add-zone").hidden = all.zones.length >= 4;
   $("learn_rates").checked = s.learn_rates;
   $("price_aware_preheat").checked = s.price_aware_preheat;
   $("share_usage").checked = s.share_usage;
@@ -292,7 +354,7 @@ function modeFields() {
 }
 
 function collect() {
-  const value = { enabled: $("enabled").checked, learn_rates: $("learn_rates").checked,
+  const value = { zone, name: $("zone-name").value.trim(), enabled: $("enabled").checked, learn_rates: $("learn_rates").checked,
     price_aware_preheat: $("price_aware_preheat").checked, share_usage: $("share_usage").checked };
   NUMBERS.forEach((k) => { value[k] = Number($(k).value); });
   SELECTS.forEach((k) => { value[k] = $(k).value; });
@@ -359,12 +421,12 @@ function renderVacation(v) {
 
 async function refresh() {
   try {
-    const status = await api("api/status");
+    const status = await api(`api/status${zq()}`);
     renderStatus(status);
     let history = null;
-    try { history = await api("api/history"); renderHistory(history); } catch (e) { /* chart without history */ }
+    try { history = await api(`api/history${zq()}`); renderHistory(history); } catch (e) { /* chart without history */ }
     renderChart(status, history);
-    const events = await api("api/events");
+    const events = await api(`api/events${zq()}`);
     $("events").replaceChildren(...events.map((e) => {
       const li = document.createElement("li");
       li.className = e.kind;
@@ -400,8 +462,8 @@ function showCommunity(community) {
 
 async function init() {
   try {
-    const [s, entities] = await Promise.all([api("api/settings"), api("api/entities").catch(() => ({}))]);
-    renderSettings(s, entities);
+    const [s, found] = await Promise.all([api("api/settings"), api("api/entities").catch(() => ({}))]);
+    renderSettings(s, found);
   } catch (e) {
     notice(`Kunde inte läsa inställningar: ${e.message}`, true);
   }
@@ -413,8 +475,7 @@ async function init() {
     event.preventDefault();
     $("save-status").textContent = "Sparar…";
     try {
-      const saved = await api("api/settings", collect());
-      settings = saved;
+      renderSettings(await api("api/settings", collect()), entities);
       dirty = false;
       $("save-status").textContent = "Sparat";
       setTimeout(refresh, 2500);
@@ -422,8 +483,21 @@ async function init() {
       $("save-status").textContent = e.message;
     }
   });
+  $("add-zone").onclick = () => {
+    if (dirty && !confirm("Du har osparade ändringar. Lägga till en zon ändå (ändringarna försvinner)?")) return;
+    const taken = new Set(all.zones.map((z) => z.name));
+    let name = "Ny zon";
+    for (let n = 2; taken.has(name); n++) name = `Ny zon ${n}`;
+    saveZones([...all.zones, { name }], (ids, before) => ids.find((id) => !before.includes(id)), `Zonen ${name} är tillagd. Ge den ett namn, välj termostat under Avancerat för zonen och slå på styrningen när planen ser rätt ut.`);
+  };
+  $("remove-zone").onclick = () => {
+    const z = all.zones.find((item) => item.id === zone);
+    if (!confirm(`Ta bort zonen ${z.name}? Termostaten lämnas tillbaka och zonens inställningar försvinner.`)) return;
+    const rest = all.zones.filter((item) => item.id !== zone);
+    saveZones(rest, rest[0].id, `Zonen ${z.name} är borttagen.`);
+  };
   $("conflict-off").onclick = async () => {
-    try { await api("api/disable-conflict", {}); notice("Automationen är avstängd."); refresh(); } catch (e) { notice(e.message, true); }
+    try { await api("api/disable-conflict", { zone }); notice("Automationen är avstängd."); refresh(); } catch (e) { notice(e.message, true); }
   };
   refresh();
   api("api/community").then((d) => showCommunity(d.community)).catch(() => showCommunity(null));
