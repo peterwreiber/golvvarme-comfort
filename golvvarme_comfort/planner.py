@@ -606,7 +606,7 @@ def apply_settings(settings, raw):
         raise PlanError("Inställningarna måste vara ett objekt.")
     raw = dict(raw)
     target = raw.pop("zone", None)
-    zones = [dict(z) for z in raw.pop("zones", settings["zones"])] if isinstance(raw.get("zones", []), list) else raw.pop("zones")
+    zones = [dict(z) if isinstance(z, dict) else z for z in raw.pop("zones", settings["zones"])] if isinstance(raw.get("zones", []), list) else raw.pop("zones")
     if not isinstance(zones, list):
         raise PlanError("Zonerna måste vara en lista.")
     taken = {z.get("id") for z in zones if isinstance(z, dict) and z.get("id")}

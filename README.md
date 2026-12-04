@@ -4,6 +4,7 @@ Home Assistant-tillägg som styr elektrisk golvvärme efter elpriset. Du anger n
 
 ## Funktioner
 
+- **Flera zoner:** upp till fyra golv med egna termostater, tider och temperaturer, gemensamt elpris och närvaro.
 - **Komforttider** per veckodag (24-timmarsklocka). Övrig tid hålls en ekonomitemperatur.
 - **Förvärmning** inför varje komforttid, med start när det blir billigast. Bygger på golvets uppvärmnings- och avsvalningstakt.
 - **Dyr el:** sänkt temperatur utanför komforttid och valfri liten sänkning under komforttid. Dyrt räknas antingen relativt (dygnets dyraste del) eller över ett fast pris. Dyra eller billiga perioder kortare än en timme räknas inte, eftersom golvet håller värmen längre än så och varje ändring kostar anrop till termostaten.

@@ -883,6 +883,10 @@ class ZoneSettingsTest(unittest.TestCase):
         self.assertEqual([z["id"] for z in added["zones"]], ["main", "toa_uppe", "toa_uppe_2"])
         with self.assertRaises(PlanError):
             apply_settings(settings, {"comfort_temp": 20.0, "zone": "nope"})
+        with self.assertRaises(PlanError):
+            apply_settings(settings, {"zones": ["fel"]})
+        with self.assertRaises(PlanError):
+            apply_settings(settings, {"zones": "fel"})
 
 
 class TwoThermostatHA(FakeHA):
