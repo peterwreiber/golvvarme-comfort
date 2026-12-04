@@ -1,6 +1,7 @@
 import json
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -664,7 +665,7 @@ class ControllerTest(unittest.TestCase):
         self.controller.save_settings({"comfort_temp": 22.0})
         again = app.Controller(self.ha, self.dir.name)
         self.assertEqual(again.config["comfort_temp"], 22.0)
-        self.assertEqual(json.loads((Path(self.dir.name) / "settings.json").read_text())["comfort_temp"], 22.0)
+        self.assertEqual(json.loads((Path(self.dir.name) / "settings.json").read_text())["zones"][0]["comfort_temp"], 22.0)
 
     def test_heating_summary(self):
         rows = [{"last_changed": "2026-11-13T10:00:00+01:00", "attributes": {"hvac_action": "heating"}},
@@ -880,3 +881,155 @@ class ZoneSettingsTest(unittest.TestCase):
         self.assertEqual([z["id"] for z in added["zones"]], ["main", "toa_uppe", "toa_uppe_2"])
         with self.assertRaises(PlanError):
             apply_settings(settings, {"comfort_temp": 20.0, "zone": "nope"})
+
+
+class TwoThermostatHA(FakeHA):
+    """FakeHA with a second thermostat climate.uppe (no auto mode, like a Matter thermostat)."""
+
+    def __init__(self):
+        super().__init__()
+        self.climates = {"climate.golvvarme": self.climate,
+                         "climate.uppe": {"entity_id": "climate.uppe", "state": "heat", "attributes": {
+                             "current_temperature": 20.0, "temperature": 20, "hvac_action": "idle", "hvac_modes": ["off", "heat"],
+                             "min_temp": 5, "max_temp": 35}}}
+        self.broken = set()
+
+    def state(self, entity_id):
+        if entity_id in self.broken:
+            raise app.HaError("Termostaten svarar inte")
+        if entity_id == "climate.golvvarme":
+            return self.climate
+        return self.climates.get(entity_id) or super().state(entity_id)
+
+    def service(self, domain, name, data, response=False):
+        entity = data.get("entity_id") if isinstance(data, dict) else None
+        if domain == "climate" and entity == "climate.uppe":
+            self.calls.append((domain, name, data))
+            c = self.climates["climate.uppe"]
+            self.climates["climate.uppe"] = {**c, "state": data.get("hvac_mode", c["state"]),
+                                             "attributes": {**c["attributes"], "temperature": data.get("temperature")}}
+            return []
+        return super().service(domain, name, data, response)
+
+
+class MultiZoneTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.ha = TwoThermostatHA()
+        self.controller = app.Controller(self.ha, self.dir.name)
+        self.controller.save_settings({"price_entity": "sensor.elpris", "zones": [
+            {"id": "main", "name": "Toa nere", "enabled": True, "climate_entity": "climate.golvvarme",
+             "comfort_periods": [{"start": "12:00", "end": "14:00"}]},
+            {"id": "toa_uppe", "name": "Toa uppe", "enabled": True, "climate_entity": "climate.uppe",
+             "comfort_periods": [{"start": "06:00", "end": "07:00"}]}]})
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def writes(self, entity):
+        return [c[2]["temperature"] for c in self.ha.calls if c[0] == "climate" and c[1] == "set_temperature"
+                and c[2]["entity_id"] == entity]
+
+    def test_each_zone_writes_own_plan(self):
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.assertEqual(self.writes("climate.golvvarme"), [21.0], "Downstairs is in its comfort period")
+        self.assertEqual(self.writes("climate.uppe"), [17.0], "Upstairs is on economy")
+        self.assertEqual(self.controller.snapshot("toa_uppe")["target"], 17.0)
+        self.assertEqual([z["id"] for z in self.controller.snapshot()["zones"]], ["main", "toa_uppe"])
+
+    def test_failing_zone_does_not_stop_other(self):
+        self.ha.broken.add("climate.golvvarme")
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.assertEqual(self.writes("climate.uppe"), [17.0])
+        self.assertIn("Termostaten kunde inte läsas", self.controller.snapshot("main")["error"])
+        original = self.controller.tick_zone
+        self.controller.tick_zone = lambda z, n, s: (_ for _ in ()).throw(RuntimeError("boom")) if z == "main" else original(z, n, s)
+        with self.assertLogs("golvvarme_comfort", level="ERROR"):
+            self.controller.tick(ts("2026-11-13T12:40"))
+        self.assertEqual(self.controller.snapshot("main")["message"], "Pausad")
+
+    def test_write_spacing_per_zone(self):
+        up = self.ha.climates["climate.uppe"]
+        self.ha.climates["climate.uppe"] = {**up, "attributes": {**up["attributes"], "temperature": 17.0}}
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.assertEqual((self.writes("climate.golvvarme"), self.writes("climate.uppe")), ([21.0], []))
+        # Two minutes later someone turns both thermostats up by hand.
+        self.ha.climate = {**self.ha.climate, "attributes": {**self.ha.climate["attributes"], "temperature": 25}}
+        up = self.ha.climates["climate.uppe"]
+        self.ha.climates["climate.uppe"] = {**up, "attributes": {**up["attributes"], "temperature": 25}}
+        self.controller.tick(ts("2026-11-13T12:32"))
+        self.assertEqual(self.writes("climate.golvvarme"), [21.0], "Downstairs wrote 2 min ago: waits")
+        self.assertIn("Väntar", self.controller.snapshot("main")["message"])
+        self.assertEqual(self.writes("climate.uppe"), [17.0], "Upstairs has not written yet: corrects at once")
+
+    def test_removed_zone_handed_back(self):
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.ha.calls.clear()
+        self.controller.save_settings({"zones": [self.controller.settings["zones"][0]]})
+        self.assertEqual(self.writes("climate.uppe"), [20.0], "No auto mode: back to the fallback temperature")
+        self.assertEqual(self.writes("climate.golvvarme"), [])
+        self.assertEqual(self.controller.zone_ids(), ["main"])
+        self.assertNotIn("toa_uppe", self.controller.runtimes)
+
+    def test_sensor_names(self):
+        self.controller.tick(ts("2026-11-13T12:30"))
+        published = {c[1] for c in self.ha.calls if c[0] == "request"}
+        self.assertTrue({"/states/sensor.golvvarme_comfort_mal", "/states/sensor.golvvarme_comfort_status",
+                         "/states/sensor.golvvarme_comfort_toa_uppe_mal", "/states/sensor.golvvarme_comfort_toa_uppe_status"} <= published)
+        names = {c[1]: c[2]["attributes"]["friendly_name"] for c in self.ha.calls if c[0] == "request"}
+        self.assertEqual(names["/states/sensor.golvvarme_comfort_toa_uppe_mal"], "Golvvärme Comfort Toa uppe mål")
+
+    def test_events_per_zone(self):
+        self.controller.events.rows.append({"t": 1, "kind": "change", "message": "gammal 0.6-händelse"})
+        self.controller.events.add("info", "för hela huset")
+        self.controller.tick(ts("2026-11-13T12:30"))
+        upstairs = [e["message"] for e in self.controller.events.recent(zone="toa_uppe")]
+        downstairs = [e["message"] for e in self.controller.events.recent(zone="main")]
+        self.assertTrue(any(m.startswith("17,0 °C") for m in upstairs))
+        self.assertFalse(any(m.startswith("21,0 °C") for m in upstairs))
+        self.assertIn("för hela huset", upstairs)
+        self.assertIn("gammal 0.6-händelse", downstairs)
+        self.assertNotIn("gammal 0.6-händelse", upstairs)
+
+    def test_old_settings_file_loads(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "settings.json").write_text(json.dumps({**ENTITIES, "enabled": True, "comfort_temp": 22.0}))
+            controller = app.Controller(self.ha, folder)
+            self.assertEqual(controller.zone_ids(), ["main"])
+            self.assertEqual((controller.config["comfort_temp"], controller.config["enabled"]), (22.0, True))
+
+    def test_unknown_zone(self):
+        with self.assertRaises(KeyError):
+            self.controller.snapshot("nope")
+
+    def test_shutdown_hands_back_all(self):
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.ha.calls.clear()
+        self.controller.hand_back_all("Tillägget stoppas")
+        self.assertEqual(self.writes("climate.uppe"), [20.0])
+        self.assertIn(("climate", "set_hvac_mode", {"entity_id": "climate.golvvarme", "hvac_mode": "auto"}), self.ha.calls)
+
+    def test_api_zone_param(self):
+        from http.server import ThreadingHTTPServer
+        from urllib.request import urlopen, Request
+        from urllib.error import HTTPError
+        self.controller.tick(ts("2026-11-13T12:30"))
+        self.controller.history = lambda zone=None: {"zone": self.controller.resolve(zone)}
+        server = ThreadingHTTPServer(("127.0.0.1", 0), app.handler_for(self.controller, open_access=True))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        base = f"http://127.0.0.1:{server.server_address[1]}"
+        try:
+            get = lambda p: json.loads(urlopen(base + p, timeout=5).read())
+            self.assertEqual(get("/api/status?zone=toa_uppe")["zone"], "toa_uppe")
+            self.assertEqual(get("/api/status")["zone"], "main")
+            self.assertEqual(get("/api/history?zone=toa_uppe")["zone"], "toa_uppe")
+            self.assertEqual(len(get("/api/settings")["zones"]), 2)
+            self.assertIn("comfort_temp", get("/api/defaults")["zone"])
+            with self.assertRaises(HTTPError) as caught:
+                urlopen(base + "/api/events?zone=nope", timeout=5)
+            self.assertEqual(caught.exception.code, 404)
+            body = json.dumps({"comfort_temp": 23.0, "zone": "toa_uppe"}).encode()
+            saved = json.loads(urlopen(Request(base + "/api/settings", body, {"Content-Type": "application/json"}), timeout=5).read())
+            self.assertEqual(saved["zones"][1]["comfort_temp"], 23.0)
+        finally:
+            server.shutdown()
