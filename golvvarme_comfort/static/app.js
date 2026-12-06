@@ -4,7 +4,7 @@ const DAYS = ["Mån", "Tis", "Ons", "Tor", "Fre", "Lör", "Sön"];
 const NUMBERS = ["comfort_temp", "economy_temp", "setback_temp", "comfort_reduction", "expensive_percent", "expensive_min_price",
   "expensive_price", "cheap_boost_below", "heatup_rate", "cooldown_rate", "max_preheat_hours", "holding_share", "power_kw", "fallback_temp",
   "presence_grace_minutes", "presence_long_away_hours", "presence_near_km"];
-const SELECTS = ["expensive_mode", "climate_entity", "price_entity", "conflict_automation", "presence_entity"];
+const SELECTS = ["expensive_mode", "climate_entity", "price_entity", "conflict_automation", "presence_entity", "occupancy_entity"];
 let settings = null;   // the selected zone merged with the shared settings (flat, as one thermostat sees it)
 let all = null;        // everything: shared keys + zones
 let entities = {};
@@ -76,6 +76,76 @@ function renderStatus(s) {
   if (s.conflict) $("conflict-text").textContent = `”${s.conflict.name}” ändrar också termostaten efter elpriset. Stäng av den så att de inte krockar.`;
   if (s.version) $("version").textContent = `Golvvärme Comfort ${s.version}`;
   renderChanges(s.plan);
+  renderHabits(s.habits);
+}
+
+// --- Habits: when the room is used (from the motion sensor), next to the current comfort times --------------------
+const CATEGORIES = [["weekday", "Vardag", [0, 1, 2, 3, 4]], ["weekend", "Helg", [5, 6]]];
+const toMin = (text) => { const [h, m] = text.split(":").map(Number); return h * 60 + m; };
+const span = (p) => `${p.start}–${p.end}`;
+const pct = (v) => (v == null ? "–" : `${Math.round(v * 100)} %`);
+
+// Quarters (0–95) inside the comfort periods on a given weekday; a period passing midnight continues the next day.
+function comfortQuarters(periods, day) {
+  const on = new Array(96).fill(false);
+  for (const p of periods) {
+    const a = toMin(p.start), b = toMin(p.end), days = p.days || [0, 1, 2, 3, 4, 5, 6];
+    for (let q = 0; q < 96; q++) {
+      const m = q * 15;
+      if (b > a ? days.includes(day) && m >= a && m < b
+        : (days.includes(day) && m >= a) || (days.includes((day + 6) % 7) && m < b)) on[q] = true;
+    }
+  }
+  return on;
+}
+
+function currentFor(periods, days) {
+  return periods.filter((p) => (p.days || [0, 1, 2, 3, 4, 5, 6]).some((d) => days.includes(d))).map((p) => {
+    const own = (p.days || [0, 1, 2, 3, 4, 5, 6]).filter((d) => days.includes(d));
+    return own.length === days.length ? span(p) : `${span(p)} (${own.map((d) => DAYS[d].toLowerCase()).join(", ")})`;
+  });
+}
+
+function renderHabits(h) {
+  $("habits-card").hidden = !h;
+  if (!h) return;
+  const periods = (settings && settings.comfort_periods) || [];
+  $("habits-note").textContent = `Förslag – ändrar inget · uppdaterad ${when(h.updated)}`;
+  $("habits-coverage").textContent = pct(h.coverage);
+  $("habits-visits").textContent = Number(h.visits_per_day).toFixed(1).replace(".", ",");
+  $("habits-days").textContent = `${h.days.weekday} vardagar, ${h.days.weekend} helgdagar`;
+  $("habits-first").textContent = `${h.weekday.first_visit || "–"} · ${h.weekend.first_visit || "–"}`;
+  $("habit-rows").replaceChildren(...CATEGORIES.map(([key, label, days]) => {
+    const c = h[key];
+    const row = document.createElement("div");
+    row.className = "habit-row";
+    const head = document.createElement("h3");
+    head.textContent = label;
+    const grid = document.createElement("div");
+    grid.className = "habit-grid";
+    // Comfort on the hour when it covers it on most of the category's days.
+    const perDay = days.map((d) => comfortQuarters(periods, d));
+    for (let hour = 0; hour < 24; hour++) {
+      const share = Math.max(...c.share.slice(hour * 4, hour * 4 + 4));
+      const comfort = perDay.filter((q) => q.slice(hour * 4, hour * 4 + 4).some(Boolean)).length * 2 > days.length;
+      const cell = document.createElement("span");
+      cell.className = "habit-cell" + (comfort ? " comfort" : "");
+      cell.style.setProperty("--share", share.toFixed(2));
+      cell.title = `${pad(hour)}–${pad((hour + 1) % 24)}: besök ${Math.round(share * 100)} % av dagarna${comfort ? " · komforttid" : ""}`;
+      grid.append(cell);
+    }
+    const axis = document.createElement("div");
+    axis.className = "habit-axis";
+    axis.innerHTML = "<span>00</span><span>06</span><span>12</span><span>18</span><span>24</span>";
+    const text = document.createElement("dl");
+    text.className = "habit-compare";
+    const few = h.days[key] < 3;
+    const add = (dt, dd) => { const t = document.createElement("dt"); t.textContent = dt; const d = document.createElement("dd"); d.textContent = dd; text.append(t, d); };
+    add("Förslag", few ? "för få dagar ännu" : c.periods.length ? c.periods.map(span).join(", ") : "inga vanliga tider");
+    add("Nu", currentFor(periods, days).join(", ") || "inga komforttider");
+    row.append(head, grid, axis, text);
+    return row;
+  }));
 }
 
 function renderTabs(zones) {
@@ -342,6 +412,7 @@ function renderSettings(full, found) {
   fillSelect("price_entity", entities.price || [], s.price_entity, s.price_entity ? "" : "Välj elprisgivare…");
   fillSelect("conflict_automation", entities.automation || [], s.conflict_automation, "Ingen");
   fillSelect("presence_entity", entities.presence || [], s.presence_entity, "Av");
+  fillSelect("occupancy_entity", entities.occupancy || [], s.occupancy_entity, "Av");
   $("periods").replaceChildren(...s.comfort_periods.map(periodRow));
   renderVacation(s.vacation);
   modeFields();

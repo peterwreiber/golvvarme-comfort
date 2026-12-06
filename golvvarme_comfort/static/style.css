@@ -75,3 +75,14 @@ footer{text-align:center;color:var(--muted);font-size:12px;padding:16px 0}
 .zone-buttons{display:flex;gap:8px;align-items:center}button.link.danger{color:var(--warm)}
 .shared-heading{margin-top:34px;padding-top:22px;border-top:1px solid var(--line)}
 @media(max-width:800px){.zone-tabs{padding:0 16px 4px}}
+
+.habit-metrics{grid-template-columns:repeat(3,1fr)}
+.habit-rows{display:grid;gap:18px;margin-top:18px}
+.habit-row h3{margin:0 0 8px;font-size:14px}
+.habit-grid{display:grid;grid-template-columns:repeat(24,1fr);gap:2px}
+.habit-cell{height:26px;border-radius:4px;background:color-mix(in srgb,var(--green) calc(var(--share)*100%),var(--line));position:relative}
+.habit-cell.comfort::after{content:"";position:absolute;left:0;right:0;bottom:-6px;height:3px;border-radius:2px;background:var(--amber)}
+.habit-axis{display:flex;justify-content:space-between;font-size:11px;color:var(--muted);margin-top:9px}
+.habit-compare{display:grid;grid-template-columns:auto 1fr;gap:4px 12px;margin:10px 0 0;font-size:14px}
+.habit-compare dt{color:var(--muted)}.habit-compare dd{margin:0;font-variant-numeric:tabular-nums}
+@media(max-width:800px){.habit-metrics{grid-template-columns:1fr 1fr}.habit-metrics>div:last-child{grid-column:1/-1}.habit-cell{height:20px}}

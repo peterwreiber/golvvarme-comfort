@@ -57,6 +57,17 @@
       </div>
     </section>
 
+    <section class="card" id="habits-card" hidden>
+      <div class="section-heading"><h2>Vanor</h2><small id="habits-note" class="muted"></small></div>
+      <p>När rummet faktiskt används, enligt rörelsegivaren. Starkare färg = fler av dagarna med besök den timmen. Den tunna linjen under är dina komforttider nu. Föreslagna tider är bara förslag – planen ändras inte.</p>
+      <div class="metrics habit-metrics">
+        <div><span>Besök när golvet är varmt</span><strong id="habits-coverage">–</strong><small>andel av besöken inom komforttiderna</small></div>
+        <div><span>Besök per dygn</span><strong id="habits-visits">–</strong><small id="habits-days"></small></div>
+        <div><span>Första besöket (median)</span><strong id="habits-first">–</strong><small>vardag · helg</small></div>
+      </div>
+      <div id="habit-rows" class="habit-rows"></div>
+    </section>
+
     <section class="card" id="settings-card">
       <h2>Inställningar <span id="settings-zone" class="muted"></span></h2>
       <form id="settings">
@@ -87,6 +98,7 @@
         <details class="advanced"><summary>Avancerat för zonen</summary>
           <div class="field-grid">
             <label>Termostat<select id="climate_entity"></select></label>
+            <label>Rörelsegivare i rummet<select id="occupancy_entity"></select><small>Visar när rummet används och föreslår komforttider (kortet Vanor). Påverkar inte planen.</small></label>
             <label>Uppvärmningstakt (°C/h)<input type="number" step="0.1" id="heatup_rate"><small>Hur fort golvet blir varmt. Uppmätt ~1 °C/h.</small></label>
             <label>Avsvalning (°C/h)<input type="number" step="0.05" id="cooldown_rate"><small>Hur fort golvet svalnar när det inte värms. Uppmätt ~0,45 °C/h.</small></label>
             <label class="toggle"><input type="checkbox" id="learn_rates"> Använd inlärda takter<small id="learned-rates" class="full">Mäts ur termostatens historik (värmer/vilar) de senaste 10 dygnen. Värdena ovan gäller tills det finns minst tre uppvärmningar och tre avsvalningar.</small></label>
