@@ -84,6 +84,8 @@ DEFAULTS = {
     "presence_long_away_hours": 4.0,
     # Away but someone within this many km of home (by phone GPS) counts as home; 0 = off.
     "presence_near_km": 0.0,
+    # Motion/occupancy sensor in the room: habits are learned from it and shown as suggested comfort times (never used in the plan).
+    "occupancy_entity": "",
     "power_kw": 1.0,
     "fallback_temp": 20.0,
     # Anonymous ping {app, random id, version} every 6 h for the installation count; see community.py.
@@ -128,7 +130,8 @@ def validate(raw):
         raise PlanError("Sänkning vid dyr förvärmning måste vara på eller av.")
     if not isinstance(config["share_usage"], bool):
         raise PlanError("Anonym användningsstatistik måste vara på eller av.")
-    for key, prefix in (("climate_entity", "climate."), ("price_entity", "sensor."), ("conflict_automation", "automation.")):
+    for key, prefix in (("climate_entity", "climate."), ("price_entity", "sensor."), ("conflict_automation", "automation."),
+                        ("occupancy_entity", "binary_sensor.")):
         value = config[key]
         if not isinstance(value, str) or (value and not value.startswith(prefix)):
             raise PlanError(f"{key} måste vara en {prefix}-entitet.")
@@ -511,6 +514,127 @@ def learn_rates(points, min_minutes=45, min_runs=3):
     return {"heatup_rate": None if heatup is None else round(min(10.0, max(0.1, heatup)), 2),
             "cooldown_rate": None if cooldown is None else round(min(5.0, cooldown), 2),
             "heat_runs": len(heat), "cool_runs": len(cool)}
+
+
+
+# --- Habits: when the room is actually used, learned from a motion/occupancy sensor (suggestions only) ---------------
+WEEKDAY_DAYS, WEEKEND_DAYS = (0, 1, 2, 3, 4), (5, 6)
+VISIT_MERGE_SECONDS = 5 * 60
+HABIT_MIN_DAYS = 3
+
+
+def _clock(slot):
+    slot %= 96
+    return f"{slot // 4:02d}:{slot % 4 * 15:02d}"
+
+
+def suggest_periods(share, threshold=0.5, gap_slots=4, lead_slots=1):
+    """Comfort periods from a 96-slot daily profile: slots used on at least `threshold` of the days, gaps shorter than
+    gap_slots filled, each period starting lead_slots earlier. The profile wraps around midnight."""
+    used = [value >= threshold for value in share]
+    if not any(used):
+        return []
+    if all(used):
+        return [{"start": "00:00", "end": "00:00"}]
+    # Start scanning just after an unused slot so a run that passes midnight is not split.
+    first_free = used.index(False)
+    order = [(first_free + 1 + i) % 96 for i in range(96)]
+    runs, current = [], None
+    for slot in order:
+        if used[slot]:
+            if current is None:
+                current = [slot, slot]
+                runs.append(current)
+            else:
+                current[1] = slot
+        else:
+            current = None
+    merged = [runs[0]]
+    for run in runs[1:]:
+        gap = (run[0] - merged[-1][1] - 1) % 96
+        if gap < gap_slots:
+            merged[-1][1] = run[1]
+        else:
+            merged.append(run)
+    if len(merged) > 1 and (merged[0][0] - merged[-1][1] - 1) % 96 < gap_slots:
+        merged[0][0] = merged.pop()[0]
+    periods = [{"start": _clock(a - lead_slots), "end": _clock(b + 1)} for a, b in merged]
+    return sorted(periods, key=lambda p: p["start"])
+
+
+def learn_habits(rows, tz, now, days=21):
+    """Daily usage profile from HA history rows [{state, last_changed}] of a motion/occupancy sensor.
+
+    A visit is an 'on' period; anything else ends it; visits less than 5 minutes apart are one. Only whole local days
+    inside the history count. Returns per category (weekday Mon–Fri, weekend Sat–Sun) the share of days with a visit
+    in each 15-minute slot, suggested periods, the median first visit after 04:00, and the visit starts [weekday, minute]."""
+    stamp = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+    points = sorted((stamp(row["last_changed"]), row.get("state") == "on") for row in rows if row.get("last_changed"))
+    visits, on_since = [], None
+    for t, on in points:
+        if on and on_since is None:
+            on_since = t
+        elif not on and on_since is not None:
+            if visits and on_since - visits[-1][1] < VISIT_MERGE_SECONDS:
+                visits[-1][1] = t
+            else:
+                visits.append([on_since, t])
+            on_since = None
+    if on_since is not None:
+        visits.append([on_since, now])
+    begin = max(now - days * 86400, points[0][0]) if points else now
+    first_day = datetime.fromtimestamp(begin, tz).date()
+    if datetime.combine(first_day, datetime.min.time(), tz).timestamp() < begin:
+        first_day += timedelta(days=1)
+    last_day = datetime.fromtimestamp(now, tz).date() - timedelta(days=1)
+    full_days = []
+    day = first_day
+    while day <= last_day:
+        full_days.append(day)
+        day += timedelta(days=1)
+    full = set(full_days)
+    slots_by_day = {day: set() for day in full_days}
+    first_by_day, starts = {}, []
+    for a, b in visits:
+        local = datetime.fromtimestamp(a, tz)
+        if local.date() not in full:
+            continue
+        minute = local.hour * 60 + local.minute
+        starts.append([local.weekday(), minute])
+        if minute >= 240 and local.date() not in first_by_day:
+            first_by_day[local.date()] = minute
+        t = a
+        while t < b:
+            here = datetime.fromtimestamp(t, tz)
+            if here.date() in full:
+                slots_by_day[here.date()].add((here.hour * 60 + here.minute) // 15)
+            t = (here.replace(minute=here.minute // 15 * 15, second=0, microsecond=0) + timedelta(minutes=15)).timestamp()
+    result = {"days": {}, "visits_per_day": round(len(starts) / len(full_days), 2) if full_days else 0.0, "visits": starts}
+    for name, weekdays in (("weekday", WEEKDAY_DAYS), ("weekend", WEEKEND_DAYS)):
+        dates = [d for d in full_days if d.weekday() in weekdays]
+        result["days"][name] = len(dates)
+        share = [round(sum(slot in slots_by_day[d] for d in dates) / len(dates), 3) if dates else 0.0 for slot in range(96)]
+        firsts = sorted(first_by_day[d] for d in dates if d in first_by_day)
+        result[name] = {"share": share, "periods": suggest_periods(share) if len(dates) >= HABIT_MIN_DAYS else [],
+                        "first_visit": f"{firsts[len(firsts) // 2] // 60:02d}:{firsts[len(firsts) // 2] % 60:02d}" if firsts else None}
+    return result
+
+
+def habit_coverage(visits, periods):
+    """Share (0–1) of visit starts [weekday, minute] inside the comfort periods; None without visits.
+    A period belongs to the day it starts; an end at or before the start passes midnight."""
+    if not visits:
+        return None
+    def inside(weekday, minute):
+        for period in periods:
+            begin, finish = minutes(period["start"], ""), minutes(period["end"], "")
+            if finish > begin:
+                if weekday in period["days"] and begin <= minute < finish:
+                    return True
+            elif (weekday in period["days"] and minute >= begin) or ((weekday - 1) % 7 in period["days"] and minute < finish):
+                return True
+        return False
+    return round(sum(inside(w, m) for w, m in visits) / len(visits), 3)
 
 
 def effective(config, learned):

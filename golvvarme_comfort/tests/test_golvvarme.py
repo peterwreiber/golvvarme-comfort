@@ -3,7 +3,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -11,7 +11,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import app  # noqa: E402
 import prices  # noqa: E402
-from planner import (PlanError, apply_settings, build_plan, comfort_windows, effective, learn_rates, new_zone_id, next_change,  # noqa: E402
+from planner import (PlanError, apply_settings, build_plan, comfort_windows, effective, habit_coverage, learn_habits, learn_rates,  # noqa: E402
+                     new_zone_id, next_change,
                      validate, validate_settings, zone_config)
 
 TZ = ZoneInfo("Europe/Stockholm")
@@ -1039,3 +1040,92 @@ class MultiZoneTest(unittest.TestCase):
             self.assertEqual(saved["zones"][1]["comfort_temp"], 23.0)
         finally:
             server.shutdown()
+
+
+def occupancy_rows(visits, start):
+    """HA history rows: off at start, then on/off for each (on_iso, off_iso) pair (local time)."""
+    iso = lambda t: datetime.fromtimestamp(t, ZoneInfo("UTC")).isoformat()
+    rows = [{"state": "off", "last_changed": iso(start)}]
+    for on, off in visits:
+        rows.append({"state": "on", "last_changed": iso(ts(on))})
+        if off:
+            rows.append({"state": off[1] if isinstance(off, tuple) else "off", "last_changed": iso(ts(off[0] if isinstance(off, tuple) else off))})
+    return rows
+
+
+def every_day(first, count, times, days=range(7)):
+    """[(on, off)] for each local day from first (YYYY-MM-DD) whose weekday is in days; times = [("HH:MM", "HH:MM")]."""
+    start = datetime.fromisoformat(first)
+    out = []
+    for i in range(count):
+        day = start + timedelta(days=i)
+        if day.weekday() in days:
+            out += [(f"{day:%Y-%m-%d}T{a}", f"{day:%Y-%m-%d}T{b}") for a, b in times]
+    return out
+
+
+class HabitTest(unittest.TestCase):
+    # Window: 21 days back from Sun 2026-12-06 12:00 -> full days Mon 11-16 .. Sat 12-05 (20 days).
+
+    def setUp(self):
+        self.now = ts("2026-12-06T12:00")
+        self.start = self.now - 21 * 86400
+
+    def learn(self, visits):
+        return learn_habits(occupancy_rows(visits, self.start), TZ, self.now)
+
+    def test_visits_merge_short_gaps(self):
+        h = self.learn([("2026-11-17T07:00", "2026-11-17T07:02"), ("2026-11-17T07:05", "2026-11-17T07:06"),
+                        ("2026-11-17T08:00", "2026-11-17T08:01"), ("2026-12-06T11:00", None)])
+        self.assertEqual(h["visits"], [[1, 420], [1, 480]])  # the ongoing visit today is not a full day
+        self.assertEqual(h["days"], {"weekday": 15, "weekend": 5})
+        self.assertAlmostEqual(h["visits_per_day"], 0.1)
+
+    def test_unavailable_ends_visit(self):
+        h = self.learn([("2026-11-17T07:00", ("2026-11-17T07:01", "unavailable")), ("2026-11-17T07:30", "2026-11-17T07:31")])
+        self.assertEqual(h["visits"], [[1, 420], [1, 450]])
+
+    def test_share_and_periods_weekday(self):
+        h = self.learn(every_day("2026-11-16", 20, [("06:30", "06:33"), ("22:10", "22:12")], days=range(5)))
+        self.assertEqual(h["weekday"]["share"][26], 1.0)
+        self.assertEqual(h["weekday"]["share"][27], 0.0)
+        self.assertEqual(h["weekday"]["periods"], [{"start": "06:15", "end": "06:45"}, {"start": "21:45", "end": "22:15"}])
+        self.assertEqual(h["weekday"]["first_visit"], "06:30")
+        self.assertEqual(h["weekend"]["periods"], [])
+        self.assertIsNone(h["weekend"]["first_visit"])
+        self.assertEqual(len(h["weekend"]["share"]), 96)
+
+    def test_gap_under_hour_is_filled(self):
+        h = self.learn(every_day("2026-11-16", 20, [("07:00", "07:01"), ("07:45", "07:46")], days=range(5)))
+        self.assertEqual(h["weekday"]["periods"], [{"start": "06:45", "end": "08:00"}])
+        h = self.learn(every_day("2026-11-16", 20, [("07:00", "07:01"), ("08:15", "08:16")], days=range(5)))
+        self.assertEqual(len(h["weekday"]["periods"]), 2)
+
+    def test_half_the_days_is_enough_but_less_is_not(self):
+        h = self.learn(every_day("2026-11-16", 20, [("10:00", "10:05")], days=[5]))  # Saturdays only = 3 of 5 weekend days
+        self.assertEqual(h["weekend"]["periods"], [{"start": "09:45", "end": "10:15"}])
+        h = self.learn(every_day("2026-11-16", 20, [("10:00", "10:05")], days=[6]))  # Sundays = 2 of 5
+        self.assertEqual(h["weekend"]["periods"], [])
+
+    def test_period_through_midnight(self):
+        h = self.learn(every_day("2026-11-16", 20, [("23:50", "23:59")], days=[4, 5]) +
+                       every_day("2026-11-17", 20, [("00:05", "00:10")], days=[5, 6]))
+        self.assertEqual(h["weekend"]["periods"], [{"start": "23:30", "end": "00:15"}])
+
+    def test_too_few_days_gives_no_suggestion(self):
+        self.now = ts("2026-11-18T12:00")
+        rows = occupancy_rows(every_day("2026-11-16", 3, [("06:30", "06:35")]), ts("2026-11-15T23:00"))
+        h = learn_habits(rows, TZ, self.now)
+        self.assertEqual(h["days"]["weekday"], 2)  # the sensor is new: history starts Sun 23:00, so only Mon and Tue are full
+        self.assertEqual(h["weekday"]["periods"], [])
+
+    def test_coverage_handles_midnight(self):
+        periods = [{"start": "22:00", "end": "00:30", "days": [4]}, {"start": "06:00", "end": "07:30", "days": [0]}]
+        self.assertEqual(habit_coverage([[5, 10], [4, 1380], [0, 400], [0, 460], [1, 400]], periods), 0.6)
+        self.assertIsNone(habit_coverage([], periods))
+
+    def test_occupancy_entity_validated(self):
+        self.assertEqual(validate({"occupancy_entity": "binary_sensor.toa"})["occupancy_entity"], "binary_sensor.toa")
+        self.assertEqual(validate({})["occupancy_entity"], "")
+        with self.assertRaises(PlanError):
+            validate({"occupancy_entity": "sensor.toa"})

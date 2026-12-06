@@ -10,7 +10,7 @@
 
 **Detaljer:**
 - Zoninställning `occupancy_entity` (str, tom standard) i ZONE_KEYS, validering som climate_entity.
-- `learn_habits(rows, tz, now, days=21)`: besök = on-perioder, glapp <5 min slås ihop; bara hela lokala dygn; per kategori vardag (mån–fre) / helg (lör–sön) andel dygn med besök per kvart (96), antal besök/dygn; första besök efter 04 (median); `suggest_periods`: kvartar ≥50 % → perioder, luckor <1 h fylls, start 15 min före, kortare än 30 min tas bort; `coverage`: andel besök inom nuvarande comfort_periods.
+- `learn_habits(rows, tz, now, days=21)`: besök = on-perioder, glapp <5 min slås ihop; bara hela lokala dygn; per kategori vardag (mån–fre) / helg (lör–sön) andel dygn med besök per kvart (96), antal besök/dygn; första besök efter 04 (median); `suggest_periods`: kvartar ≥50 % → perioder, luckor <1 h fylls, start 15 min före (ingen minsta längd); `coverage`: andel besök inom nuvarande comfort_periods.
 - Runtime: `habits`, `habits_at`; uppdateras var 6:e timme (fel → försök igen om 30 min), utanför låset.
 - API: `status.habits` per zon {days, visits_per_day, weekday/weekend {share[96], periods, first_visit}, coverage, updated}.
 - UI: kort "Vanor" per zon: timkarta (24 celler × vardag/helg, intensitet = andel), föreslagna tider vs nuvarande, "x % av besöken på varmt golv".
