@@ -1129,3 +1129,75 @@ class HabitTest(unittest.TestCase):
         self.assertEqual(validate({})["occupancy_entity"], "")
         with self.assertRaises(PlanError):
             validate({"occupancy_entity": "sensor.toa"})
+
+
+class HabitControllerTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.ha = FakeHA()
+        self.now = ts("2026-12-06T12:00")
+        self.rows = {"binary_sensor.toa": occupancy_rows(every_day("2026-11-16", 20, [("06:30", "06:35")], days=range(5)), self.now - 21 * 86400)}
+        self.asked = []
+
+        def history(entity_id, start, end):
+            self.asked.append(entity_id)
+            if entity_id == "binary_sensor.trasig":
+                raise app.HaError("borta")
+            return self.rows.get(entity_id, [])
+        self.ha.history = history
+        self.controller = app.Controller(self.ha, self.dir.name)
+        self.controller.save_settings({**ENTITIES, "comfort_periods": [{"start": "06:00", "end": "07:30", "days": [0, 1, 2, 3, 4]}]})
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_no_sensor_no_habits(self):
+        self.controller.tick(self.now)
+        self.assertIsNone(self.controller.snapshot()["habits"])
+        self.assertNotIn("binary_sensor.toa", self.asked)
+
+    def test_habits_reach_snapshot(self):
+        self.controller.save_settings({"occupancy_entity": "binary_sensor.toa"})
+        self.controller.tick(self.now)
+        habits = self.controller.snapshot()["habits"]
+        self.assertEqual(habits["entity"], "binary_sensor.toa")
+        self.assertEqual(len(habits["weekday"]["share"]), 96)
+        self.assertEqual(habits["weekday"]["periods"], [{"start": "06:15", "end": "06:45"}])
+        self.assertEqual(habits["coverage"], 1.0)
+        self.assertNotIn("visits", habits)
+        # Coverage follows the current comfort times without waiting for the next history read.
+        self.controller.save_settings({"comfort_periods": [{"start": "19:00", "end": "21:00", "days": [0, 1, 2, 3, 4]}]})
+        self.assertEqual(self.controller.snapshot()["habits"]["coverage"], 0.0)
+        self.assertEqual(self.controller.plan is not None, True, "Habits never stop the plan")
+
+    def test_habits_refresh_every_six_hours(self):
+        self.controller.save_settings({"occupancy_entity": "binary_sensor.toa"})
+        self.controller.tick(self.now)
+        self.controller.tick(self.now + 3600)
+        self.assertEqual(self.asked.count("binary_sensor.toa"), 1)
+        self.controller.tick(self.now + 6 * 3600)
+        self.assertEqual(self.asked.count("binary_sensor.toa"), 2)
+
+    def test_habits_follow_entity_change(self):
+        self.controller.save_settings({"occupancy_entity": "binary_sensor.toa"})
+        self.controller.tick(self.now)
+        self.controller.save_settings({"occupancy_entity": "binary_sensor.annan"})
+        self.assertIsNone(self.controller.snapshot()["habits"], "Old sensor's habits are not shown for the new one")
+        self.controller.tick(self.now + 60)
+        self.assertEqual(self.controller.snapshot()["habits"]["entity"], "binary_sensor.annan")
+
+    def test_habit_errors_retry_later(self):
+        self.controller.save_settings({"occupancy_entity": "binary_sensor.trasig"})
+        self.controller.tick(self.now)
+        self.assertIsNone(self.controller.snapshot()["habits"])
+        self.controller.tick(self.now + 600)
+        self.assertEqual(self.asked.count("binary_sensor.trasig"), 1)
+        self.controller.tick(self.now + 1800)
+        self.assertEqual(self.asked.count("binary_sensor.trasig"), 2)
+
+    def test_occupancy_sensors_are_listed(self):
+        self.ha.states = lambda: [
+            {"entity_id": "binary_sensor.toa", "state": "off", "attributes": {"device_class": "occupancy", "friendly_name": "Toa"}},
+            {"entity_id": "binary_sensor.rorelse", "state": "off", "attributes": {"device_class": "motion", "friendly_name": "Rörelse"}},
+            {"entity_id": "binary_sensor.dorr", "state": "off", "attributes": {"device_class": "door", "friendly_name": "Dörr"}}]
+        self.assertEqual([e["id"] for e in self.controller.entities()["occupancy"]], ["binary_sensor.rorelse", "binary_sensor.toa"])

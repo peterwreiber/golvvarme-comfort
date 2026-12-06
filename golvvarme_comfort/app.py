@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from planner import (DEFAULTS, MAIN_ZONE, PRESENCE_DOMAINS, SHARED_KEYS, ZONE_KEYS, PlanError, apply_settings, build_plan, effective,
-                     learn_rates, next_change, nearest_person, presence_home, price_at, vacation_bounds, validate_settings, zone_config)
+                     habit_coverage, learn_habits, learn_rates, next_change, nearest_person, presence_home, price_at, vacation_bounds, validate_settings, zone_config)
 from prices import LABELS as PRICE_LABELS, PriceError, load_prices
 from community import DEFAULT_URL as COMMUNITY_URL, Community, Reporter
 
@@ -37,6 +37,9 @@ MAX_BODY = 16384
 RATE_HISTORY_DAYS = 10
 RATE_REFRESH_SECONDS = 6 * 3600
 RATE_RETRY_SECONDS = 1800
+# Habits (when the room is used) are learned from the zone's motion sensor history; suggestions only.
+HABIT_HISTORY_DAYS = 21
+HABIT_REFRESH_SECONDS = 6 * 3600
 
 
 class HaError(Exception):
@@ -203,6 +206,7 @@ class ZoneRuntime:
         self.plan = None
         self.summary_cache = (0, None)
         self.learned, self.learned_at, self.learned_for = None, 0, None
+        self.habits, self.habits_at, self.habits_for = None, 0, None
 
 
 class Controller:
@@ -324,6 +328,41 @@ class Controller:
                     runtime.learned = learned
                 runtime.learned_at, runtime.learned_for = now, entity
 
+    def refresh_habits(self, now):
+        """Learn each zone's habits from its motion sensor history; outside the lock, at most every few hours."""
+        with self.lock:
+            due = []
+            for zone in self.settings["zones"]:
+                runtime, entity = self.runtime(zone["id"]), zone["occupancy_entity"]
+                wait = HABIT_REFRESH_SECONDS if runtime.habits else RATE_RETRY_SECONDS
+                if entity and (runtime.habits_for != entity or now - runtime.habits_at >= wait):
+                    due.append((runtime, entity))
+        if not due:
+            return
+        try:
+            tz = self.zone()
+        except HaError:
+            return
+        for runtime, entity in due:
+            try:
+                habits = learn_habits(self.ha.history(entity, now - HABIT_HISTORY_DAYS * 86400, now), tz, now, HABIT_HISTORY_DAYS)
+                habits.update(entity=entity, updated=now)
+            except (HaError, KeyError, ValueError, TypeError) as exc:
+                LOG.warning("Vanor kunde inte läsas ur historiken (%s): %s", entity, exc)
+                habits = None
+            with self.lock:
+                if habits or runtime.habits_for != entity:
+                    runtime.habits = habits
+                runtime.habits_at, runtime.habits_for = now, entity
+
+    def habits(self, zone_id):
+        """The zone's learned habits for its current sensor, with coverage against the current comfort times."""
+        config, runtime = zone_config(self.settings, zone_id), self.runtime(zone_id)
+        habits = runtime.habits
+        if not habits or not config["occupancy_entity"] or habits.get("entity") != config["occupancy_entity"]:
+            return None
+        return {**{k: v for k, v in habits.items() if k != "visits"}, "coverage": habit_coverage(habits["visits"], config["comfort_periods"])}
+
     def zone(self):
         if self.tz is None:
             self.tz = ZoneInfo(self.ha.time_zone())
@@ -441,6 +480,7 @@ class Controller:
     def tick(self, now=None):
         now = time.time() if now is None else now
         self.refresh_rates(now)
+        self.refresh_habits(now)
         with self.lock:
             try:
                 self.end_vacation_if_over(now)
@@ -620,7 +660,7 @@ class Controller:
                       "target": self.runtime(z["id"]).status.get("target"), "error": self.runtime(z["id"]).status.get("error")}
                      for z in self.settings["zones"]]
             plan = runtime.plan
-            return {**runtime.status, "zone": zone_id, "zones": zones,
+            return {**runtime.status, "zone": zone_id, "zones": zones, "habits": self.habits(zone_id),
                     "plan": plan and {"slots": plan["slots"], "windows": plan["windows"], "preheats": plan["preheats"]}}
 
     def history(self, zone_id=None):
@@ -670,6 +710,7 @@ class Controller:
         return {"climate": pick("climate."),
                 "price": [e for e in pick("sensor.") if e["id"] in price_ids],
                 "automation": pick("automation."),
+                "occupancy": [e for e in pick("binary_sensor.") if classes.get(e["id"]) in ("motion", "occupancy", "presence")],
                 # Binary sensors only when they describe occupancy; motion sensors flicker too much.
                 "presence": [e for prefix in PRESENCE_DOMAINS for e in pick(prefix)
                              if prefix != "binary_sensor." or classes.get(e["id"]) in ("occupancy", "presence")]}
