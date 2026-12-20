@@ -5,7 +5,7 @@ Datum: 2026-12-04. Status: utkast, väntar på godkännande.
 ## Varför
 
 Peter har kopplat in en Meross-termostat (MTS215MA, Matter) för elgolvvärmen på **toan på övervåningen**. Golvvärme-appen
-styr i dag bara SENZ-termostaten på toan nere (`climate.id479249`). Båda golven ska prisstyras av samma app, men de
+styr i dag bara SENZ-termostaten på toan nere (`climate.golvvarme`). Båda golven ska prisstyras av samma app, men de
 används vid olika tider och värms olika fort, så varje toa behöver egna komforttider, temperaturer och förvärmning
 (Peters val: "B – egen zon per toa", genomförande "1 – zoner i samma app").
 
@@ -52,7 +52,7 @@ används vid olika tider och värms olika fort, så varje toa behöver egna komf
   "cheap_boost_below": 0, "presence_entity": "...", "presence_grace_minutes": 0, "presence_long_away_hours": 0,
   "presence_near_km": 0, "share_usage": true, "vacation": {"enabled": false, "start": "", "end": "", "temp": 15},
   "zones": [
-    {"id": "main", "name": "Toa nere", "enabled": true, "climate_entity": "climate.id479249", "conflict_automation": "",
+    {"id": "main", "name": "Toa nere", "enabled": true, "climate_entity": "climate.golvvarme", "conflict_automation": "",
      "comfort_temp": 21, "economy_temp": 17, "setback_temp": 15, "comfort_periods": [...], "heatup_rate": 1,
      "cooldown_rate": 0.45, "learn_rates": true, "max_preheat_hours": 2, "holding_share": 0.3, "comfort_reduction": 2,
      "price_aware_preheat": true, "power_kw": 1, "fallback_temp": 20}

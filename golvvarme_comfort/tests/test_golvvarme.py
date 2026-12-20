@@ -812,7 +812,7 @@ if __name__ == "__main__":
 
 
 class ZoneSettingsTest(unittest.TestCase):
-    OLD = {"enabled": True, "climate_entity": "climate.id479249", "price_entity": "sensor.elpris", "comfort_temp": 21.0,
+    OLD = {"enabled": True, "climate_entity": "climate.golvvarme", "price_entity": "sensor.elpris", "comfort_temp": 21.0,
            "economy_temp": 17.0, "setback_temp": 15.0, "comfort_reduction": 2.0, "max_preheat_hours": 2.0, "learn_rates": True,
            "expensive_mode": "absolute", "expensive_price": 2.5, "presence_entity": "binary_sensor.anyone_home",
            "presence_near_km": 25.0, "comfort_periods": [{"start": "06:00", "end": "07:30", "days": [0, 1, 2, 3, 4], "temp": 20.0}],
@@ -827,7 +827,7 @@ class ZoneSettingsTest(unittest.TestCase):
         self.assertEqual([z["id"] for z in settings["zones"]], ["main"])
         zone = settings["zones"][0]
         self.assertEqual((zone["name"], zone["enabled"], zone["climate_entity"], zone["comfort_reduction"]),
-                         ("Golvvärme", True, "climate.id479249", 2.0))
+                         ("Golvvärme", True, "climate.golvvarme", 2.0))
         self.assertNotIn("price_entity", zone)
         self.assertEqual((settings["expensive_price"], settings["presence_near_km"], settings["vacation"]["temp"]), (2.5, 25.0, 14.0))
         self.assertNotIn("comfort_temp", settings)
